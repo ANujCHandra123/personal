@@ -1,0 +1,71 @@
+name: YouTube to MP3 -> Telegram
+
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: 'YouTube URL to convert'
+        required: true
+      chat_id:
+        description: 'Telegram chat ID to reply to'
+        required: true
+
+jobs:
+  convert-and-send:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install yt-dlp and ffmpeg
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y ffmpeg
+          pip install -U yt-dlp
+
+      - name: Download audio as mp3
+        id: download
+        run: |
+          yt-dlp -x --audio-format mp3 --audio-quality 0 \
+            -o "audio.%(ext)s" \
+            "${{ github.event.inputs.url }}"
+          FILE=$(ls audio.* | head -n 1)
+          echo "filename=$FILE" >> "$GITHUB_OUTPUT"
+
+      - name: Check file size (Telegram bot API caps uploads at 50MB)
+        id: sizecheck
+        run: |
+          SIZE=$(stat -c%s "${{ steps.download.outputs.filename }}")
+          echo "size=$SIZE" >> "$GITHUB_OUTPUT"
+          if [ "$SIZE" -gt 50000000 ]; then
+            echo "toolarge=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "toolarge=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Send audio to Telegram
+        if: steps.sizecheck.outputs.toolarge == 'false'
+        env:
+          BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          CHAT_ID: ${{ github.event.inputs.chat_id }}
+        run: |
+          curl -s -F chat_id="${CHAT_ID}" \
+               -F audio=@"${{ steps.download.outputs.filename }}" \
+               "https://api.telegram.org/bot${BOT_TOKEN}/sendAudio"
+
+      - name: Notify file too large
+        if: steps.sizecheck.outputs.toolarge == 'true'
+        env:
+          BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          CHAT_ID: ${{ github.event.inputs.chat_id }}
+        run: |
+          curl -s -F chat_id="${CHAT_ID}" \
+               -F text="⚠️ That file is over 50MB, which is Telegram's bot upload limit. Try a shorter video." \
+               "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage"
+
+      - name: Notify failure
+        if: failure()
+        env:
+          BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          CHAT_ID: ${{ github.event.inputs.chat_id }}
+        run: |
+          curl -s -F chat_id="${CHAT_ID}" \
+               -F text="❌ Sorry, something went wrong converting that video." \
+               "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage"
